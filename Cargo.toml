@@ -1,0 +1,25 @@
+[package]
+name = "hunterfix"
+version = "0.1.0"
+edition = "2021"
+description = "Back up and fix the firmware of a Retro Fighters Hunter dongle (original Xbox) over USB"
+license = "GPL-3.0-only"
+
+[features]
+# Test only: talk to the emulated dongle (tests/emulated_dongle.py) instead of USB.
+sim = []
+
+[dependencies]
+nusb = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+hidapi = { version = "2.6", default-features = false, features = ["linux-native-basic-udev"] }
+[target.'cfg(windows)'.dependencies]
+hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
+[target.'cfg(target_os = "macos")'.dependencies]
+hidapi = "2.6"
+
+[profile.release]
+strip = true
+lto = true
+panic = "abort"

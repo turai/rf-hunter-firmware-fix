@@ -1,0 +1,21 @@
+# Retro Fighters' code: dumps, official firmware, disassembly. Never commit.
+/dump/
+/extracted/
+/official/
+*.bin
+*.bxw
+*.dis
+hunterfix-backups/
+
+# Local: work journal, scripts for the dumps, recordings of one controller, third-party tools
+/NOTES.md
+/CLAUDE.md
+/scripts/
+/recordings/
+/probe/
+
+# Build output
+/target/
+/dist/
+__pycache__/
+*.log

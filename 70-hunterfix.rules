@@ -1,0 +1,4 @@
+# Lets the logged-in user run hunterfix without sudo. Copy to /etc/udev/rules.d/ and replug the dongle.
+SUBSYSTEM=="usb", ATTR{idVendor}=="2563", ATTR{idProduct}=="0575|0068|0119|0526", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="2563", ATTRS{idProduct}=="0526", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0918", ATTRS{idProduct}=="0601", TAG+="uaccess"
