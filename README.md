@@ -15,10 +15,24 @@ One small program for Linux, Windows and macOS. No drivers, nothing to install, 
 > `calibrate`. With the fix, XbPaprium and Broken Sword work; with an unfixed dongle they do not. Windows and macOS are untested.
 > Writing firmware is always at your own risk.
 
+## Download
+
+Get the file for your computer from the [latest release](https://github.com/turai/rf-hunter-firmware-fix/releases/latest):
+
+| Computer | File |
+|---|---|
+| Windows | `hunterfix-windows-x86_64.exe` |
+| Linux | `hunterfix-linux-x86_64.tar.gz` |
+| Mac with Apple chip (M1 or newer) | `hunterfix-macos-apple-silicon.tar.gz` |
+| Mac with Intel chip | `hunterfix-macos-intel.tar.gz` |
+
+Unpack the `.tar.gz` and run `./hunterfix` in a terminal. The program is not signed, so Windows and macOS may warn
+about it or block it. On macOS, `xattr -d com.apple.quarantine hunterfix` removes the block.
+
 ## Use it
 
 1. Unplug the dongle from the Xbox, and plug it into the computer with its USB-C port. The cable must carry data.
-2. Start `hunterfix` (on Windows: double-click `hunterfix.exe`).
+2. Start `hunterfix` (on Windows: double-click the `.exe`).
 3. Turn the controller on, wait until it is linked, and hold Back (the left arrow button) + A for about 5 seconds.
 4. It saves a backup of your firmware, says what it found, and asks before it changes anything.
 

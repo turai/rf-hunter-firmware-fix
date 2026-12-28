@@ -1,5 +1,10 @@
+# Builds every platform. On main, the result is also published as a release named after the date.
 name: build
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: ["**"]
+    paths: [src/**, Cargo.toml, Cargo.lock, 70-hunterfix.rules, .github/workflows/build.yml]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -7,18 +12,65 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc }
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: linux-x86_64 }
+          # crt-static: runs without the Visual C++ runtime installed
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x86_64, rustflags: -C target-feature=+crt-static }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: macos-apple-silicon }
+          - { os: macos-latest, target: x86_64-apple-darwin, name: macos-intel }
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup target add ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+      # Windows gets the bare .exe: started from inside a zip, it would save the backups in a temp folder.
+      # The others get a tar.gz, which keeps the program executable.
+      - name: Package
+        env:
+          TARGET: ${{ matrix.target }}
+          NAME: hunterfix-${{ matrix.name }}
+        run: |
+          mkdir -p "out/$NAME"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "target/$TARGET/release/hunterfix.exe" "out/$NAME.exe"
+          else
+            cp "target/$TARGET/release/hunterfix" LICENSE "out/$NAME/"
+            if [ "$RUNNER_OS" = Linux ]; then cp 70-hunterfix.rules "out/$NAME/"; fi
+            tar -C out -czf "out/$NAME.tar.gz" "$NAME"
+          fi
+      - uses: actions/upload-artifact@v7
         with:
-          name: hunterfix-${{ matrix.target }}
+          name: hunterfix-${{ matrix.name }}
           path: |
-            target/${{ matrix.target }}/release/hunterfix
-            target/${{ matrix.target }}/release/hunterfix.exe
+            out/*.exe
+            out/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # 2026-12-28, and 2026-12-28.2 for a second release on the same day
+          tags=$(gh api --paginate "repos/$GH_REPO/tags" --jq '.[].name')
+          day=$(date -u +%F)
+          tag=$day
+          n=2
+          while grep -qxF "$tag" <<<"$tags"; do tag=$day.$n; n=$((n + 1)); done
+          gh release create "$tag" files/* --title "$tag" --target "$GITHUB_SHA" --generate-notes --latest
