@@ -173,12 +173,16 @@ fn fix(b: &mut Bootloader, store: &Store, only_backup: bool, stretch: Option<Str
             println!("Nothing to do.");
             return Ok(());
         }
+        State::BlankReport(_) => {
+            println!("\nThis update makes the buttons work in programs that ask for them in another way, such as the menus of XbPaprium.");
+            true
+        }
         State::Fixed(_) => true,
         _ => false,
     };
     let new = image::fixed(&img, stretch)?;
     if !was_fixed {
-        println!("\nThis fixes the phantom left, passes the sticks on as they are, and removes a delay of one radio packet.");
+        println!("\nThis fixes the phantom left, passes the sticks on as they are, removes a delay of one radio\npacket, and makes the buttons work in programs that ask for them in another way, such as the menus of XbPaprium.");
     }
     if let Some(s) = stretch {
         println!("\nNew stick setting: {s}.");

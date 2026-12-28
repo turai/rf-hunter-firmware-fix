@@ -92,16 +92,30 @@ def patch(img, *a):
 GOOD = patch(DUMP)
 def same(a, b):     # equal, except for unused bytes between the end of the new code (the address of the values) and the rest of the routine
     if not (isinstance(a, bytes) and isinstance(b, bytes)): return False
-    end = b.index(b"\x39\x00\x00\x20", 0x65CA) + 4; return end < 0x683A and a[:end] == b[:end] and a[0x683A:] == b[0x683A:]
+    end = b.index(b"\x39\x00\x00\x20", 0x65CA) + 4; return end < 0x680C and a[:end] == b[:end] and a[0x680C:] == b[0x680C:]
 where = [range(0x583C, 0x5840), range(0x3F6E, 0x3F72), range(0x3538, 0x353C), range(0x65CA, 0x6628), range(0x6862, 0x6864)]
-ok("the fix changes only its five places", isinstance(GOOD, bytes) and GOOD != DUMP and all(any(i in w for w in where) for i in range(0x8000) if GOOD[i] != DUMP[i]), GOOD if isinstance(GOOD, str) else "")
+REPORT = [range(0x680C, 0x6838), range(0x6F08, 0x6F14), range(0x2CDC, 0x2CDE), range(0x226C, 0x2270)]; where += REPORT     # the answer to GET_REPORT
+ok("the fix changes only its nine places", isinstance(GOOD, bytes) and GOOD != DUMP and all(any(i in w for w in where) for i in range(0x8000) if GOOD[i] != DUMP[i]), GOOD if isinstance(GOOD, str) else "")
 OLD = bytearray(DUMP); OLD[0x583C:0x5840] = b"\x00\xbf\x00\xbf"; OLD = bytes(OLD)
 ok("a dongle with the first fix gets the same result", patch(OLD) == GOOD)
 ok("an already fixed file is refused", "already fixed" in str(patch(GOOD)))
-for i in (0x583C, 0x3F6E, 0x3538, 0x65CA, 0x65F0, 0x6862):
+for i in (0x583C, 0x3F6E, 0x3538, 0x65CA, 0x65F0, 0x6862, 0x680C, 0x6820, 0x6834, 0x6F08, 0x6F0C, 0x6F12, 0x2CDC, 0x226C):
     x = bytearray(GOOD); x[i] ^= 1; r = patch(bytes(x)); ok(f"half-fixed firmware (byte {i:#x} differs): refused", isinstance(r, str), "accepted")
-DOWN = patch(DUMP, "--down", "10,15"); where[3] = range(0x65CA, 0x6650)
-ok("--down 10,15: changes only the five places", isinstance(DOWN, bytes) and DOWN != GOOD and all(any(i in w for w in where) for i in range(0x8000) if DOWN[i] != DUMP[i]), DOWN if isinstance(DOWN, str) else "")
+DOWN = patch(DUMP, "--down", "10,15"); 
+def older(img):     # as version 0.1 left it: without the answer to GET_REPORT
+    x = bytearray(img)
+    for w in REPORT: x[w.start:w.stop] = DUMP[w.start:w.stop]
+    return bytes(x)
+V01, V01D = older(GOOD), older(DOWN)
+ok("a dongle fixed by version 0.1 gets the same result and keeps its setting", (patch(V01), patch(V01D), patch(V01, "--down", "10,15"), patch(V01D, "--down", "0,20")) == (GOOD, DOWN, DOWN, patch(DOWN, "--down", "0,20")))
+for w in REPORT:
+    x = bytearray(GOOD); x[w.start:w.stop] = DUMP[w.start:w.stop]; y = bytearray(DUMP); y[w.start:w.stop] = GOOD[w.start:w.stop]
+    ok(f"only some of the changes for GET_REPORT ({w.start:#x}): refused", all(isinstance(patch(bytes(z)), str) for z in (x, y)))
+x = bytearray(DUMP)
+for w in REPORT: x[w.start:w.stop] = GOOD[w.start:w.stop]
+ok("only the changes for GET_REPORT: refused", isinstance(patch(bytes(x)), str))
+where[3] = range(0x65CA, 0x6650)
+ok("--down 10,15: changes only the nine places", isinstance(DOWN, bytes) and DOWN != GOOD and all(any(i in w for w in where) for i in range(0x8000) if DOWN[i] != DUMP[i]), DOWN if isinstance(DOWN, str) else "")
 ok("--down 0,0 is the plain fix", patch(DUMP, "--down", "0,0") == GOOD)
 ok("--down on a fixed firmware or the first fix: same result", patch(GOOD, "--down", "10,15") == DOWN == patch(OLD, "--down", "10,15"))
 ok("the setting is kept without --down, and the same one is refused", all("already fixed" in str(patch(DOWN, *a)) for a in ((), ("--down", "10,15"))))
@@ -140,6 +154,7 @@ rc, o = run(d, t, inp="y\n"); print("\n".join("      | " + l for l in o.replace(
 total = d.n
 ok("fix, answered yes: correct, bootloader untouched", rc == 0 and d.flash == GOOD and d.finished and not d.bad and min(d.erased) >= 0x1000, rc, d.bad[:3])
 t2 = tmp(); d2 = Dongle(OLD); rc2, o2 = run(d2, t2, "-y"); ok("update a dongle that has the first fix", rc2 == 0 and d2.flash == GOOD and d2.finished and not d2.bad and open(bins(t2)[0], "rb").read() == OLD, o2)
+t2 = tmp(); d2 = Dongle(V01D); rc2, o2 = run(d2, t2, "-y"); ok("update a dongle that has version 0.1 with a setting", rc2 == 0 and d2.flash == DOWN and d2.finished and not d2.bad and "XbPaprium" in o2 and open(bins(t2)[0], "rb").read() == V01D, o2)
 n = len(d.erased); rc, o = run(d, t, "-y"); ok("fix again: nothing to do", rc == 0 and "Nothing to do" in o and len(d.erased) == n, o)
 b = [x for x in bins(t) if open(x, "rb").read() == DUMP][0]
 rc, o = run(d, t, "restore", b, "-y"); ok("restore: byte-for-byte original", rc == 0 and d.flash == DUMP and not d.bad and d.finished, o)
@@ -154,5 +169,5 @@ x = bytearray(DUMP); x[0x583A] ^= 1; d = Dongle(bytes(x)); rc, o = run(d, tmp(),
 t = tmp(); x = bytearray(DUMP); x[0x900] ^= 1; p = t + "/other.bin"; open(p, "wb").write(x); d = Dongle(DUMP); rc, o = run(d, t, "restore", p, "-y"); ok("file with another bootloader: refused", rc == 1 and not d.erased and d.finished, o)
 open(p, "wb").write(DUMP[:5000]); d = Dongle(DUMP); rc, o = run(d, t, "restore", p, "-y"); ok("short file: refused before talking to the dongle", rc == 1 and d.n == 0, o)
 if len(sys.argv) > 3:
-    v = (DUMP[:0x1000] + open(sys.argv[3], "rb").read()).ljust(0x8000, b"\xff"); g = patch(v); ok("official V4.0.4: has the bug, fix fits", isinstance(g, bytes) and 60 < sum(a != b for a, b in zip(v, g)) < 110 and v[:0x1000] == g[:0x1000], g if isinstance(g, str) else "")
+    v = (DUMP[:0x1000] + open(sys.argv[3], "rb").read()).ljust(0x8000, b"\xff"); g = patch(v); ok("official V4.0.4: has the bug, fix fits", isinstance(g, bytes) and 60 < sum(a != b for a, b in zip(v, g)) < 180 and v[:0x1000] == g[:0x1000], g if isinstance(g, str) else "")
 print("ALL OK" if not fails else f"{fails} FAILED"); sys.exit(bool(fails))

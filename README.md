@@ -1,15 +1,18 @@
 # hunterfix
 
-Fixes three problems of the Retro Fighters Hunter dongle for the original Xbox:
+Fixes four problems of the Retro Fighters Hunter dongle for the original Xbox:
 
 - **Phantom left:** with no controller linked, the console sometimes sees the left stick pushed, and menus move.
 - **Sticks:** the dongle stretches them by about 27 %. Full speed comes at 79 % push, and small steps are skipped.
 - **Delay:** sticks, buttons and triggers always reach the Xbox one radio packet late.
+- **Missing buttons in some programs:** some programs ask the controller "what is pressed right now?" instead of waiting
+  for its normal reports. The dongle always answers "nothing". The menus of XbPaprium 0.2.1 and
+  the start of Broken Sword: The Sleeping Dragon ask this way.
 
 One small program for Linux, Windows and macOS. No drivers, nothing to install, no soldering.
 
 > **Status:** tested by running the dongle's own code in an emulator, and on two real dongles on Linux: backup, fix and
-> `calibrate`. Windows and macOS are untested.
+> `calibrate`. With the fix, XbPaprium and Broken Sword work; with an unfixed dongle they do not. Windows and macOS are untested.
 > Writing firmware is always at your own risk.
 
 ## Use it
@@ -108,12 +111,13 @@ flash. Then run `hunterfix restore FILE` with your backup.
 
 ## What it changes
 
-About 100 bytes of the firmware, never the bootloader:
+About 160 bytes of the firmware, never the bootloader:
 
 - With no controller linked, all inputs are set to "nothing pressed" and centred before they are used. This also
   releases buttons that were held when the link dropped.
 - The stick values go to the Xbox as the controller sends them. The old calculation is replaced.
 - A new radio packet is unpacked first and used at once, not when the next one arrives.
+- When the Xbox asks for the current state (GET_REPORT), it gets a new report with what is pressed, not a fixed blank one.
 
 If your controller does not reach the edge of its range, a full push is now slower than before; `restore` undoes it.
 

@@ -34,6 +34,18 @@ class Fw:
     def packet(s, p): s.u.mem_write(PACKET, bytes(p)); return s.call(bl_to(s.img, 0x08003538))   # as the radio code calls it
     def neutral(s): return s.call(0x0800582C)
     def report(s): s.call(0x08002BA8, BUF, 0x08002CDC); return bytes(s.u.mem_read(BUF, 20))
+    def sends(s, start, until, r0, r1=0):
+        """Runs start..until and returns what goes out: (control or stream, r0, length, data), and if the stack and result are right."""
+        out = []
+        def h(u, a, size, x):
+            if a in (0x080042BE, 0x08006EA8):
+                r = [u.reg_read(x) for x in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2)]
+                out.append(("control" if a == 0x080042BE else "stream", r[0], r[2], bytes(u.mem_read(r[1], r[2])).hex()))
+        hook = s.u.hook_add(UC_HOOK_CODE, h); s.u.reg_write(UC_ARM_REG_R1, r1); s.u.reg_write(UC_ARM_REG_R4, 0x1234); s.call(start, r0, until); s.u.hook_del(hook)
+        return out, (s.u.reg_read(UC_ARM_REG_SP), s.u.reg_read(UC_ARM_REG_R4)) == (R + 0xD00, 0x1234)
+    def request(s, setup):      # a control request of the Xbox, through the handler of the Xbox mode
+        s.u.mem_write(R + 0xE80, bytes.fromhex(setup)); return s.sends(0x08006EC0, STOP, 0x2000026C, R + 0xE80)
+    def stream(s): return s.sends(0x0800226A, 0x08002270, 0)     # where the USB interrupt makes the next report
     def ram(s, a, n): return bytes(s.u.mem_read(a, n))
 
 def pkt(sticks=(128,) * 4, buttons=(0, 0, 0), analog=(0,) * 12, trig=(0, 0)):
@@ -84,6 +96,19 @@ for name, img in (("original", A), ("fixed", B)):
     print(f"      {name}: after power-up {start} steps off centre; inputs left after a lost link in {held} of 60 runs")
     if img is B: ok("no phantom stick after power-up, nothing stays pressed after a lost link", start == 0 and held == 0)
 f = Fw(B); f.packet(pkt((255,) * 4)); f.neutral(); f.off = 0; f.watch = True; [f.neutral() for _ in range(5)]; ok("no controller: the sticks never leave the centre", f.off == 0)
+
+a, b = Fw(A), Fw(B); a.neutral(); b.neutral(); a.packet(seq[0]); bad = []; blank = set()     # GET_REPORT: "what is pressed now?"
+for k, p in enumerate(seq):     # the trigger values depend on all packets before, so both get each packet once
+    b.packet(p); a.packet(seq[k + 1] if k + 1 < len(seq) else pkt()); want = b.report().hex(); before = b.stream(); live = b.request("a101000100001400")
+    blank.add(a.request("a101000100001400")[0][0][3]); old = a.stream()
+    if live != ([("control", 0x2000026C, 20, want)], True) or before != ([("stream", 0x81, 20, want)], True) or b.stream() != before: bad.append((live, before, want))
+    if old[0][0][:3] != before[0][0][:3] or old[0][0][3][:24] != want[:24]: bad.append(("stream differs from the original", old, before))
+print(f"      original: {len(blank)} different answer(s) to GET_REPORT: {blank}")
+ok("GET_REPORT: the original is always blank, the fix answers what is pressed, and the normal reports go on as before", not bad and blank == {"0014" + "00" * 18}, len(bad), bad[:2])
+b.neutral(); ok("GET_REPORT without a controller: blank", b.request("a101000100001400")[0][0][3] == "0014" + "00" * 18)
+b.packet(seq[0]); ok("GET_REPORT with another length: never more than asked for or than 20 bytes", [b.request(f"a10100010000{n:02x}{h:02x}")[0][0][2] for n, h in ((0, 0), (6, 0), (19, 0), (21, 0), (64, 0), (0, 1), (255, 255))] == [0, 6, 19, 20, 20, 20, 20])
+other = ["c101000100001400", "c101000200000600", "c106004200001000", "2109000200000600", "210a000000000000", "a102000000000100", "a103000000000100", "0106000000000000"]
+ok("the other requests: same answers as the original", all(a.request(x) == b.request(x) for x in other), [(a.request(x), b.request(x)) for x in other])
 
 def combo(img, buttons, ticks):       # packets with buttons held, and the 8 ms tick that counts them; which mode is asked for
     f = Fw(img); f.u.mem_write(0x20000038, b"\x06")

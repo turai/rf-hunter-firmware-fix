@@ -11,6 +11,8 @@ pub enum State {
     Original,
     /// Fixed by the first hunterfix: phantom left only, and held triggers or d-pad stick when the link drops.
     OldFix,
+    /// Fixed by version 0.1: everything but the answer to GET_REPORT.
+    BlankReport(Stretch),
     Fixed(Stretch),
     Unknown,
 }
@@ -85,6 +87,21 @@ const REST_CODE: [u8; 58] = [
 const CLEAR: usize = REST + 40;
 const RETURN: usize = REST + 54;
 
+/// The answers to two requests of the Xbox, one behind the other. GET_REPORT ("what is pressed now?") is answered with
+/// a blank report from the flash, so a program that asks this way never sees a button.
+const GET_REPORT: [u16; 12] = [0xca, 0x88, 0x14, 0x2a, 0x00, 0xd3, 0x14, 0x22, ANY, 0x49, 0x2d, 0xe0];
+const SET_REPORT: [u16; 16] = [0xca, 0x88, ANY, 0x49, ANY, ANY, ANY, ANY, 0x2d, 0xe0, ANY, ANY, ANY, ANY, 0x2a, 0xe0];
+/// The routine that makes the Xbox report from the live values: its start, and its end, where it also sends the report
+/// (from BUILD_SEND on: mov r1, r0; movs r2, #20; movs r0, #0x81; bl send; pop {r4, pc}).
+const BUILD: [u16; 10] = [0x10, 0xb5, 0x00, 0x23, 0x03, 0x70, 0x14, 0x21, 0x41, 0x70];
+const BUILD_END: [u16; 16] = [0xc1, 0x74, ANY, ANY, 0x14, 0x22, 0x81, 0x20, ANY, ANY, ANY, ANY, 0x10, 0xbd, 0xff, 0x22];
+const BUILD_SEND: usize = 2;
+/// The last instructions before REST, where report_code goes.
+const BEFORE_REST: [u16; 10] = [0x01, 0x46, 0xf8, 0x78, ANY, ANY, ANY, ANY, 0xf8, 0x71];
+const REPORT_CODE_LEN: usize = 44;
+/// The second routine in report_code.
+const STREAM: usize = 22;
+
 fn word(img: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(img[at..at + 4].try_into().unwrap())
 }
@@ -128,6 +145,10 @@ fn find(img: &[u8], code: &[u16]) -> Option<usize> {
         .step_by(2)
         .filter(|&at| code.iter().zip(&img[at..]).all(|(&want, &have)| want == ANY || want == have as u16));
     hits.next().filter(|_| hits.next().is_none())
+}
+
+fn matches(img: &[u8], at: usize, code: &[u16]) -> bool {
+    img.get(at..at + code.len()).is_some_and(|have| code.iter().zip(have).all(|(&want, &have)| want == ANY || want == have as u16))
 }
 
 fn halfwords(code: &[u16]) -> Vec<u8> {
@@ -215,8 +236,72 @@ fn new_code(sticks: usize, rest: usize, decode: usize, input: usize, values: u32
     (code, fresh, clean)
 }
 
-/// All changes, the one in NEUTRAL last. None if this is not a firmware the fix fits.
-fn patches(img: &[u8], stretch: Stretch) -> Option<Vec<Patch>> {
+/// Where report_code starts: at the end of the room of the old stick calculation, so that it does not move when the
+/// stick correction changes.
+fn report_code_at(rest: usize) -> usize {
+    (rest - REPORT_CODE_LEN) & !3
+}
+
+/// Two routines and the address of the report buffer. `at` must be a multiple of 4.
+fn report_code(at: usize, build: usize, send: usize, buffer: u32) -> Vec<u8> {
+    // GET_REPORT: make a new report, and return what the code there needs: r0 as it was, r1 = report, r2 = length
+    let mut code = halfwords(&[0xb513, 0x4809]); // push {r0, r1, r4, lr}; ldr r0, buffer
+    code.extend(bl(at + 4, build));
+    code.extend(halfwords(&[
+        0x4601, 0x9a01, 0x88d2, // mov r1, r0; ldr r2, [sp, #4]; ldrh r2, [r2, #6]: the length the Xbox asked for
+        0x2a14, 0xd900, 0x2214, // cmp r2, #20; bls 1f; movs r2, #20
+        0xbd19, // 1: pop {r0, r3, r4, pc}
+    ]));
+    // STREAM, the normal way: make a report and send it, as the original routine did.
+    code.extend(halfwords(&[0xb510])); // push {r4, lr}
+    code.extend(bl(at + 24, build));
+    code.extend(halfwords(&[0x4601, 0x2214, 0x2081])); // mov r1, r0; movs r2, #20; movs r0, #0x81
+    code.extend(bl(at + 34, send));
+    code.extend(halfwords(&[0xbd10])); // pop {r4, pc}
+    code.extend(buffer.to_le_bytes());
+    code
+}
+
+/// The changes that make GET_REPORT return what is pressed now, and whether they are in `img` already. None if they
+/// do not fit, or if only some of them are there.
+fn report_patches(img: &[u8], rest: usize) -> Option<(Vec<(usize, Vec<u8>)>, bool)> {
+    let get = find(img, &SET_REPORT)?.checked_sub(GET_REPORT.len())?;
+    let build = find(img, &BUILD)?;
+    let end = find(img, &BUILD_END)? + BUILD_SEND;
+    let send = bl_target(img, end + 6)?;
+    let at = report_code_at(rest);
+    let mut callers = (APP..SIZE - 4)
+        .step_by(2)
+        .filter(|a| !(at..rest).contains(a))
+        .filter(|&a| bl_target(img, a).is_some_and(|t| [build, at + STREAM].contains(&t)));
+    let caller = callers.next().filter(|_| callers.next().is_none())?;
+    // right before the call: ldr r0, [pc, ...] = the buffer
+    if !(build..build + 0x200).contains(&end) || img[caller - 1] != 0x48 {
+        return None;
+    }
+    let literal = ((caller + 2) & !3) + img[caller - 2] as usize * 4;
+    let buffer = Some(literal).filter(|l| l + 4 <= SIZE).map(|l| word(img, l)).filter(|b| (0x2000_0000..0x2000_0800).contains(b))?;
+
+    let mut answer = bl(get, at).to_vec();
+    answer.extend(halfwords(&[0xe030, 0xbf00, 0xbf00, 0xbf00])); // b to where the original goes, which sends r1, r2
+    let new = vec![
+        (at, report_code(at, build, send, buffer)),
+        (get, answer),
+        (end, halfwords(&[0xbd10])), // pop {r4, pc}: do not send
+        (caller, bl(caller, at + STREAM).to_vec()),
+    ];
+    if new.iter().all(|(at, code)| img[*at..at + code.len()] == code[..]) {
+        return Some((new, true));
+    }
+    let original = matches(img, rest - BEFORE_REST.len(), &BEFORE_REST)
+        && matches(img, get, &GET_REPORT)
+        && img[end..end + 2] == [0x01, 0x46]
+        && bl_target(img, caller) == Some(build);
+    original.then_some((new, false))
+}
+
+/// All changes but those of report_patches, the one in NEUTRAL last, and where REST is. None if this is not a firmware the fix fits.
+fn patches(img: &[u8], stretch: Stretch) -> Option<(Vec<Patch>, usize)> {
     let neutral = find(img, &NEUTRAL)?;
     let decode = find(img, &DECODE)?;
     let input = find(img, &BEFORE_STICKS)?.checked_sub(STICKS - BEFORE_STICKS.len()).filter(|&at| at >= APP)?;
@@ -237,7 +322,7 @@ fn patches(img: &[u8], stretch: Stretch) -> Option<Vec<Patch>> {
     let build = |stretch| new_code(sticks, rest, decode, input, values, stretch);
     let (code, fresh, clean) = build(stretch);
     let (now_code, now_fresh, _) = build(have);
-    if sticks + code.len().max(now_code.len()) > rest {
+    if sticks + code.len().max(now_code.len()) > report_code_at(rest) {
         return None;
     }
 
@@ -260,13 +345,14 @@ fn patches(img: &[u8], stretch: Stretch) -> Option<Vec<Patch>> {
         return None;
     }
     let (n, d) = (neutral + NEUTRAL_CALL, decode + DECODE_CALL);
-    Some(vec![
+    let patches = vec![
         (sticks, old, code),
         (input + CLEAR, REST_CODE[40..42].to_vec(), skip_clear),
         (d, bl(d, input).to_vec(), NOPS.to_vec()),
         (caller, bl(caller, decode).to_vec(), bl(caller, fresh).to_vec()),
         (n, bl(n, input).to_vec(), bl(n, clean).to_vec()),
-    ])
+    ];
+    Some((patches, rest))
 }
 
 pub fn state(img: &[u8]) -> State {
@@ -275,12 +361,13 @@ pub fn state(img: &[u8]) -> State {
     }
     let Some(input) = find(img, &BEFORE_STICKS).map(|at| at + BEFORE_STICKS.len()).filter(|&at| at < SIZE) else { return State::Unknown };
     let stretch = stretch_in(img, input);
-    let Some(p) = patches(img, stretch) else { return State::Unknown };
+    let Some((p, rest)) = patches(img, stretch) else { return State::Unknown };
+    let Some((_, live_report)) = report_patches(img, rest) else { return State::Unknown };
     let is = |at: usize, bytes: &[u8]| img[at..at + bytes.len()] == *bytes;
     let (at, original, _) = &p[4];
     if p.iter().all(|(at, _, new)| is(*at, new)) {
-        State::Fixed(stretch)
-    } else if p[0].1 == p[0].2 || !p[..4].iter().all(|(at, old, _)| is(*at, old)) {
+        if live_report { State::Fixed(stretch) } else { State::BlankReport(stretch) }
+    } else if live_report || p[0].1 == p[0].2 || !p[..4].iter().all(|(at, old, _)| is(*at, old)) {
         State::Unknown
     } else if is(*at, original) {
         State::Original
@@ -293,10 +380,12 @@ pub fn state(img: &[u8]) -> State {
 
 pub fn describe(img: &[u8]) -> String {
     match state(img) {
-        State::Original => "original firmware: phantom left, stretched sticks, input one packet late".into(),
+        State::Original => "original firmware: phantom left, stretched sticks, input one packet late, some programs see no buttons".into(),
         State::OldFix => "first hunterfix version: only the phantom left is fixed. It needs an update".into(),
-        State::Fixed(NO_STRETCH) => "FIXED: phantom left, sticks and delay".into(),
-        State::Fixed(stretch) => format!("FIXED: phantom left, sticks and delay; {stretch}"),
+        State::BlankReport(NO_STRETCH) => "older hunterfix: some programs see no buttons. It needs an update".into(),
+        State::BlankReport(stretch) => format!("older hunterfix: some programs see no buttons. It needs an update; {stretch}"),
+        State::Fixed(NO_STRETCH) => "FIXED: phantom left, sticks, delay and missing buttons".into(),
+        State::Fixed(stretch) => format!("FIXED: phantom left, sticks, delay and missing buttons; {stretch}"),
         State::Unknown => "unknown firmware, not one this tool can fix".into(),
     }
 }
@@ -307,11 +396,15 @@ pub fn fixed(img: &[u8], stretch: Option<Stretch>) -> Result<Vec<u8>, String> {
     let stretch = match (state(img), stretch) {
         (State::Unknown, _) => return Err("I do not know this firmware version, so I cannot fix it. Nothing was changed.".into()),
         (State::Fixed(have), want) if want.is_none_or(|w| w == have) => return Err("This firmware is already fixed.".into()),
+        (State::BlankReport(have), want) => want.unwrap_or(have),
         (_, want) => want.unwrap_or(NO_STRETCH),
     };
     let mut new = img.to_vec();
-    for (at, _, bytes) in patches(img, stretch).unwrap_or_default() {
-        new[at..at + bytes.len()].copy_from_slice(&bytes);
+    if let Some((p, rest)) = patches(img, stretch) {
+        let report = report_patches(img, rest).map(|(r, _)| r).unwrap_or_default();
+        for (at, bytes) in p.into_iter().map(|(at, _, bytes)| (at, bytes)).chain(report) {
+            new[at..at + bytes.len()].copy_from_slice(&bytes);
+        }
     }
     match state(&new) == State::Fixed(stretch) {
         true => Ok(new),
